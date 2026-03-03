@@ -1,0 +1,158 @@
+design.sv:
+
+module low_power_controller #(
+  parameter int STATE_W = 3
+)(
+  input  logic        clk,
+  input  logic        rst_n,
+
+  input  logic        activity_req,
+  input  logic        idle_timeout,
+  input  logic        power_good_async, 
+
+  output logic        clk_en,
+  output logic        pwr_en,
+  output logic        reset_n,
+
+  output logic [STATE_W-1:0] state_dbg
+);
+
+  logic power_good_ff1, power_good_sync;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      power_good_ff1  <= 1'b0;
+      power_good_sync <= 1'b0;
+    end else begin
+      power_good_ff1  <= power_good_async;
+      power_good_sync <= power_good_ff1;
+    end
+  end
+
+  typedef enum logic [STATE_W-1:0] {
+    ST_POWER_GATED = 3'b000,
+    ST_WAKEUP      = 3'b001,
+    ST_ACTIVE      = 3'b010,
+    ST_CLOCK_GATED = 3'b011,
+    ST_ERROR       = 3'b111
+  } state_t;
+
+  state_t curr_state, next_state;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)
+      curr_state <= ST_POWER_GATED;
+    else
+      curr_state <= next_state;
+  end
+
+  always_comb begin
+    next_state = curr_state;
+
+    case (curr_state)
+
+      ST_POWER_GATED: begin
+        if (activity_req)
+          next_state = ST_WAKEUP;
+      end
+
+      ST_WAKEUP: begin
+        if (power_good_sync)
+          next_state = ST_ACTIVE;
+      end
+
+      ST_ACTIVE: begin
+        if (!activity_req)
+          next_state = ST_CLOCK_GATED;
+      end
+
+      ST_CLOCK_GATED: begin
+        if (activity_req)
+          next_state = ST_ACTIVE;
+        else if (idle_timeout)
+          next_state = ST_POWER_GATED;
+      end
+
+      default: begin
+        next_state = ST_ERROR;
+      end
+
+    endcase
+  end
+
+  always_comb begin
+    clk_en   = 1'b0;
+    pwr_en   = 1'b0;
+    reset_n = 1'b0;
+
+    case (curr_state)
+
+      ST_POWER_GATED: begin
+        pwr_en   = 1'b0;
+        clk_en   = 1'b0;
+        reset_n = 1'b0;
+      end
+
+      ST_WAKEUP: begin
+        pwr_en   = 1'b1;
+        clk_en   = 1'b0;
+        reset_n = 1'b0;
+      end
+
+      ST_ACTIVE: begin
+        pwr_en   = 1'b1;
+        clk_en   = 1'b1;
+        reset_n = 1'b1;
+      end
+
+      ST_CLOCK_GATED: begin
+        pwr_en   = 1'b1;
+        clk_en   = 1'b0;
+        reset_n = 1'b1;
+      end
+
+      ST_ERROR: begin
+        pwr_en   = 1'b0;
+        clk_en   = 1'b0;
+        reset_n = 1'b0;
+      end
+
+    endcase
+  end
+
+  assign state_dbg = curr_state;
+
+
+  property p_no_clock_without_power;
+    @(posedge clk)
+    (!pwr_en) |-> (!clk_en);
+  endproperty
+
+  assert property (p_no_clock_without_power)
+    else $error("Clock enabled while power is OFF");
+
+  property p_no_power_off_when_clock_on;
+    @(posedge clk)
+    clk_en |-> pwr_en;
+  endproperty
+
+  assert property (p_no_power_off_when_clock_on)
+    else $error("Power turned OFF while clock running");
+
+  property p_reset_during_wakeup;
+    @(posedge clk)
+    (state_dbg == 3'b001) |-> (!reset_n);
+  endproperty
+
+  assert property (p_reset_during_wakeup)
+    else $error("Reset not asserted during WAKEUP");
+
+  property p_active_requires_power_good;
+    @(posedge clk)
+    (state_dbg == 3'b010) |-> pwr_en;
+  endproperty
+
+  assert property (p_active_requires_power_good)
+    else $error("ACTIVE without power enabled");
+  
+endmodule

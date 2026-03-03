@@ -1,0 +1,147 @@
+testbench.sv :
+
+class low_power_scoreboard;
+
+  function void check(
+    logic [2:0] state,
+    logic clk_en,
+    logic pwr_en,
+    logic reset_n
+  );
+    case (state)
+
+      // POWER_GATED
+      3'b000: begin
+        if (clk_en || pwr_en || reset_n)
+          $error("[SB] POWER_GATED violation: clk=%0b pwr=%0b rst=%0b",
+                  clk_en, pwr_en, reset_n);
+      end
+
+      // WAKEUP
+      3'b001: begin
+        if (!pwr_en || reset_n)
+          $error("[SB] WAKEUP violation: pwr=%0b rst=%0b",
+                  pwr_en, reset_n);
+      end
+
+      // ACTIVE
+      3'b010: begin
+        if (!clk_en || !pwr_en || !reset_n)
+          $error("[SB] ACTIVE violation: clk=%0b pwr=%0b rst=%0b",
+                  clk_en, pwr_en, reset_n);
+      end
+
+      // CLOCK_GATED
+      3'b011: begin
+        if (clk_en || !pwr_en || !reset_n)
+          $error("[SB] CLOCK_GATED violation: clk=%0b pwr=%0b rst=%0b",
+                  clk_en, pwr_en, reset_n);
+      end
+
+    endcase
+  endfunction
+
+endclass
+
+module tb_low_power_controller;
+
+  logic clk;
+  logic rst_n;
+
+  always #5 clk = ~clk;  
+
+
+  logic activity_req;
+  logic idle_timeout;
+  logic power_good_async;
+
+  logic clk_en;
+  logic pwr_en;
+  logic reset_n;
+  logic [2:0] state_dbg;
+
+  low_power_controller dut (
+    .clk              (clk),
+    .rst_n            (rst_n),
+    .activity_req     (activity_req),
+    .idle_timeout     (idle_timeout),
+    .power_good_async (power_good_async),
+    .clk_en           (clk_en),
+    .pwr_en           (pwr_en),
+    .reset_n          (reset_n),
+    .state_dbg        (state_dbg)
+  );
+
+  
+  low_power_scoreboard sb;
+
+  initial sb = new();
+
+  always @(posedge clk) begin
+    if (rst_n) begin
+      sb.check(state_dbg, clk_en, pwr_en, reset_n);
+    end
+  end
+  always @(posedge clk) begin
+    $display("[TIME=%t] STATE=%b | ACT=%0b | IDLE_TO=%0b | CLK=%0b | RST=%0b", $time, state_dbg, activity_req, idle_timeout, pwr_en, clk_en, reset_n);
+  end
+
+  covergroup low_power_cg @(posedge clk);
+
+    coverpoint state_dbg {
+      bins power_gated = {3'b000};
+      bins wakeup      = {3'b001};
+      bins active      = {3'b010};
+      bins clock_gated = {3'b011};
+    }
+
+    coverpoint activity_req {
+      bins idle  = {0};
+      bins active = {1};
+    }
+
+    coverpoint idle_timeout {
+      bins no_timeout = {0};
+      bins timeout    = {1};
+    }
+
+    cross state_dbg, activity_req;
+
+  endgroup
+
+  low_power_cg cg = new();
+
+  initial begin
+    $dumpfile("dump.vcd");
+    $dumpvars(0,tb_low_power_controller);
+    clk = 0;
+    rst_n = 0;
+    activity_req = 0;
+    idle_timeout = 0;
+    power_good_async = 0;
+
+    // Reset
+    #20 rst_n = 1;
+
+    // ---- Wakeup ----
+    #20 activity_req = 1;
+    #15 power_good_async = 1;   
+
+    // ---- Active -> Clock Gated ----
+    #40 activity_req = 0;
+
+    // ---- Power Down ----
+    #30 idle_timeout = 1;
+    #20 idle_timeout = 0;
+
+    // ---- Wakeup Again ----
+    #20 activity_req = 1;
+    #10 activity_req = 0;
+
+    // ---- Power Down Again ----
+    #30 idle_timeout = 1;
+
+    #50 $finish;
+  end
+
+endmodule
